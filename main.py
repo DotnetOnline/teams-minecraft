@@ -29,7 +29,7 @@ MINECRAFT_MODE = True
 rank_dict = {MEMBER_RANK_ID: "Member", MANAGER_RANK_ID: "Manager", OWNER_RANK_ID: "Owner"}
 bot = commands.Bot(intents=intents)
 
-dotenv_path = Path(r"G:\Downloads\MinecraftTeams\secrets.env")
+dotenv_path = Path(r"secrets.env")
 load_dotenv(dotenv_path=dotenv_path)
 TOKEN = os.getenv('TOKEN')
 SERVER_IP = os.getenv('SERVER_IP')
@@ -299,8 +299,9 @@ class DelPrompt(nextcord.ui.View):
     @nextcord.ui.button(label='Yes', style=nextcord.ButtonStyle.green)
     async def confirm(self, button: nextcord.ui.Button, ctx: nextcord.Interaction):
         async with bot.db.cursor() as cursor:
-            await cursor.execute("SELECT team_id FROM members WHERE user_id = ?", (ctx.user.id,))
+            await cursor.execute("SELECT team_id FROM members WHERE user_id = ? AND guild_id = ?", (ctx.user.id, ctx.guild.id))
             team_id = await cursor.fetchone()
+            print(team_id)
             await cursor.execute("SELECT channel_id, voice_channel_id, category_id, role_id FROM teams WHERE team_id = ?", (team_id[0],))
             data = await cursor.fetchall(); data = data[0]
             print(data)
@@ -465,7 +466,7 @@ async def create(ctx: nextcord.Interaction, name: str = nextcord.SlashOption(des
         overwrites = {
             ctx.guild.default_role: nextcord.PermissionOverwrite(read_messages=False),
             role: nextcord.PermissionOverwrite(read_messages=True),
-            ctx.guild.get_member(1132561711493288040): nextcord.PermissionOverwrite(read_messages=True)
+            ctx.guild.get_member(bot.user.id): nextcord.PermissionOverwrite(read_messages=True)
         }
         category = await ctx.guild.create_category(name=name, overwrites=overwrites)
         channel = await ctx.guild.create_text_channel(name=name + "-chat", overwrites=overwrites, category=category)
