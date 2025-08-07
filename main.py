@@ -1,25 +1,16 @@
 import nextcord
-import discord
 from nextcord.ext import commands
-from nextcord import Interaction, ButtonStyle, Guild
-from nextcord.ui import Button, View
 import aiosqlite
-import asyncio
-from easy_pil import *
-from PIL import Image, ImageDraw, ImageFont
 from re import search
-from cooldowns import CallableOnCooldown
+import requests 
 import os
 from dotenv import load_dotenv
-from nextcord.utils import get
-from random import choice
-from discord import app_commands
-from typing import List, Literal
 from pathlib import Path
 from typing import Optional
 import time
+from mcrcon import MCRcon as r
 
-
+       
 intents = nextcord.Intents.all()
 intents.members = True
 
@@ -30,11 +21,23 @@ intents.members = True
 OWNER_RANK_ID = 3
 MANAGER_RANK_ID = 2
 MEMBER_RANK_ID = 1
+
+
+MINECRAFT_MODE = True
+
+
 rank_dict = {MEMBER_RANK_ID: "Member", MANAGER_RANK_ID: "Manager", OWNER_RANK_ID: "Owner"}
 bot = commands.Bot(intents=intents)
-dotenv_path = Path("G:\Downloads\TeamsTesting\secrets.env")
+
+dotenv_path = Path(r"G:\Downloads\MinecraftTeams\secrets.env")
 load_dotenv(dotenv_path=dotenv_path)
 TOKEN = os.getenv('TOKEN')
+SERVER_IP = os.getenv('SERVER_IP')
+SERVER_PASSWORD = os.getenv('SERVER_PASSWORD')
+WHITELIST_CHANNEL_ID = os.getenv('WHITELIST_CHANNEL_ID')
+def mc_command(command, server_ip = SERVER_IP, server_password = SERVER_PASSWORD):
+    with r(server_ip, server_password) as mcr:
+        return mcr.command(command)
 
 class PageChanger(nextcord.ui.View):
     def __init__(self):
@@ -50,7 +53,7 @@ class PageChanger(nextcord.ui.View):
             data = await cursor.fetchall()
             team_list = []
             for table in data:
-                await cursor.execute("SELECT user_id FROM members WHERE team_id = ?", (table[1]))
+                await cursor.execute("SELECT user_id FROM members WHERE team_id = ?", (table[1],))
                 members = await cursor.fetchall()
                 memcount = len(members)
                 team_list.append((table[0],memcount))
@@ -83,7 +86,7 @@ class PageChanger(nextcord.ui.View):
             data = await cursor.fetchall()
             team_list = []
             for table in data:
-                await cursor.execute("SELECT user_id FROM members WHERE team_id = ?", (table[1]))
+                await cursor.execute("SELECT user_id FROM members WHERE team_id = ?", (table[1],))
                 members = await cursor.fetchall()
                 memcount = len(members)
                 team_list.append((table[0],memcount))
@@ -148,6 +151,8 @@ async def on_ready():
         await cursor.execute("CREATE TABLE IF NOT EXISTS teams (team_id INTEGER PRIMARY KEY AUTOINCREMENT, name STRING NOT NULL, color STRING, image STRING, points INTEGER, category_id INTEGER, role_id INTEGER, channel_id INTEGER, voice_channel_id INTEGER, owner_id INTEGER, guild_id INTEGER)")
         await cursor.execute("CREATE TABLE IF NOT EXISTS members (user_id INTEGER, guild_id INTEGER, team_id INTEGER, rank_id INTEGER, team_join_date INTEGER, FOREIGN KEY (team_id) REFERENCES teams(team_id))")
         await cursor.execute("CREATE TABLE IF NOT EXISTS serversettings (guild_id INTEGER, join_toggle INTEGER, max_members INTEGER, team_channel_id INTEGER, required_role_id INTEGER)")
+        await cursor.execute("CREATE TABLE IF NOT EXISTS minecraft (team_id INTEGER, prefix STRING, FOREIGN KEY (team_id) REFERENCES teams(team_id))")
+        await cursor.execute("CREATE TABLE IF NOT EXISTS minecraft_users (user_id INTEGER, minecraft_id STRING, FOREIGN KEY (user_id) REFERENCES members(user_id))")
     guilds = bot.guilds
     server_count = len(guilds)
     gnamelist = []
@@ -162,10 +167,13 @@ async def on_ready():
         print(f"Name: {guild[0]}, Members: {guild[1]}")
     mem_count = len(bot.users)
     print(f'{bot.user.name} is now online in {server_count} server(s)')
+    print(mc_command('/list'))
     await bot.change_presence(activity=nextcord.Activity(type=nextcord.ActivityType.competing, name=f"{server_count} servers with {mem_count} members!"))
+
 @bot.event
 async def on_member_join(member):
     await check_member_for_data(member)
+
 @bot.event
 async def on_member_remove(member):
     async with bot.db.cursor() as cursor:
@@ -212,6 +220,7 @@ async def on_member_remove(member):
             print("jarvis, show me this guy's nuts")
             await cursor.execute("DELETE FROM members WHERE user_id = ? AND guild_id = ?", (member.id, member.guild.id))
             return await bot.db.commit()
+        
 async def check_for_data(ctx: nextcord.Interaction):
     if type(ctx) == nextcord.Message:
         if ctx.author.bot:
@@ -308,12 +317,15 @@ class DelPrompt(nextcord.ui.View):
             if category != None:
                 await category.delete()
             # Deletes role
-            role = ctx.guild.get_role(data[3])
-            if role != None:
-                await role.delete()
-            # Updates teams.db
+            role = ctx.guild.get_role(data[3]) 
+            if role != None: 
+                await role.delete() 
+            # Updates teams.db 
             await cursor.execute("UPDATE members SET team_id = ?, rank_id = ? WHERE user_id = ? AND guild_id = ?", (0, 1, ctx.user.id, ctx.guild.id,))
             await cursor.execute("DELETE FROM teams WHERE team_id = ?", (team_id[0],))
+            if MINECRAFT_MODE:
+                await cursor.execute("DELETE FROM minecraft WHERE team_id = ?", (team_id[0],))
+                mc_command(f'/team remove {team_id[0]}')
             await bot.db.commit()
             self.value = True
             self.stop()
@@ -344,7 +356,65 @@ class TraPrompt(nextcord.ui.View):
 @bot.event
 async def on_message(message): 
     await check_for_data(ctx=message)
+    if message.channel.id == int(WHITELIST_CHANNEL_ID):
+        print("run")
+        successful = await whitelist_add(message, message.content)
+        if successful:
+            await message.add_reaction("✅")
+        else: 
+            await message.add_reaction("❌")
+async def whitelist_add(message, username):
+    minecraft_id = get_minecraft_id_from_username(username)
+    if not minecraft_id:
+        return None
+    
+    async with bot.db.cursor() as cursor:
+        await cursor.execute("SELECT minecraft_id FROM minecraft_users")
+        id_tuple = await cursor.fetchall()
+        for current_id in id_tuple:
+            print(current_id)
+            if minecraft_id == current_id[0]:
+                return None
+        await cursor.execute("SELECT minecraft_id FROM minecraft_users WHERE user_id = ?", (message.author.id,))
+        data = await cursor.fetchone()
+        if data:
+            try:
+                old_username = get_minecraft_username_from_minecraft_id(data[0])
+                mc_command(f'/whitelist remove {old_username}')
+            except KeyError:
+                pass
+            await cursor.execute("UPDATE minecraft_users SET minecraft_id = ? WHERE user_id = ?", (minecraft_id, message.author.id,))
+        if not data:
+            await cursor.execute("INSERT INTO minecraft_users (user_id, minecraft_id) VALUES (?,?)", (message.author.id, minecraft_id))
+        await bot.db.commit()
+    mc_command(f'/whitelist add {username}')
+    return True
 
+def get_minecraft_id_from_username(username):
+    data = requests.get(f"https://api.minecraftservices.com/minecraft/profile/lookup/name/{username}").json()
+    try:
+        minecraft_id = data["id"]
+        return minecraft_id
+    except:
+        return None 
+
+def get_minecraft_username_from_minecraft_id(minecraft_id):
+    data = requests.get(f"https://sessionserver.mojang.com/session/minecraft/profile/{minecraft_id}").json()
+    try:
+        minecraft_username = data["name"]
+        return minecraft_username
+    except:
+        return None
+
+async def get_minecraft_username_from_discord_id(user_id):
+    async with bot.db.cursor() as cursor:
+        await cursor.execute("SELECT minecraft_id FROM minecraft_users WHERE user_id = ?", (user_id,))
+        data = await cursor.fetchone()
+    if data: 
+        return get_minecraft_username_from_minecraft_id(data[0]) 
+    else: 
+        return None
+    
 def hex_to_rgb(value):
     value = value.lstrip('#').rstrip(";")
     lv = len(value)
@@ -358,60 +428,85 @@ async def team(interaction: nextcord.Interaction):
 
 @team.subcommand(description="Create a new team!")
 async def create(ctx: nextcord.Interaction, name: str = nextcord.SlashOption(description="Enter your team's name:"), color: str = nextcord.SlashOption(description="Enter a valid hex code for your team's color (e.g. #FFFFFF):")):
+    if MINECRAFT_MODE:
+        minecraft_username = await get_minecraft_username_from_discord_id(ctx.user.id) 
+        if not minecraft_username:
+            channel = ctx.guild.get_channel(int(WHITELIST_CHANNEL_ID))
+            return await ctx.send(f"Register in the Whitelist channel first! ➡ {channel.mention}", ephemeral=True)
     await check_for_data(ctx=ctx)
     await check_server_for_data(ctx=ctx)
-    await ctx.response.defer()
+    await ctx.response.defer(ephemeral=True)
     match = search(r'^#(?:[0-9a-fA-F]{3}){1,2}$', color)
-    if match:
-        async with bot.db.cursor() as cursor:
-            if len(name) > 20:
-                return await ctx.send("This team's name is too long! Keep team names under 15 characters.", ephemeral=True)
-            await cursor.execute("SELECT name FROM teams WHERE guild_id = ?", (ctx.guild.id,))
-            data = await cursor.fetchall()
-            nametuple = (name,)
-            if nametuple in data:
-                return await ctx.send("This team already exists! Try using /team join instead.", ephemeral=True)
-            await cursor.execute("SELECT team_id FROM members WHERE user_id = ? AND guild_id = ?", (ctx.user.id, ctx.guild.id,))
-            team_id = await cursor.fetchone()
-            if team_id[0] != 0:
-                await cursor.execute("SELECT name FROM teams WHERE team_id = ?", (team_id[0],))
-                team = await cursor.fetchone()
-                return await ctx.send(f"You're already in this team: {team[0]}. Try using /team leave first.", ephemeral=True)
-            role = await ctx.guild.create_role(name=name, color=nextcord.Color(int(color.strip("#"), 16)), mentionable=True, hoist=True)
-            await ctx.user.add_roles(role)
-            overwrites = {
-                ctx.guild.default_role: nextcord.PermissionOverwrite(read_messages=False),
-                role: nextcord.PermissionOverwrite(read_messages=True),
-                ctx.guild.get_member(1132561711493288040): nextcord.PermissionOverwrite(read_messages=True)
-            }
-            category = await ctx.guild.create_category(name=name, overwrites=overwrites)
-            channel = await ctx.guild.create_text_channel(name=name + "-chat", overwrites=overwrites, category=category)
-            voice_channel = await ctx.guild.create_voice_channel(name=name + "-chat", overwrites=overwrites, category=category)
-            await cursor.execute("INSERT INTO teams (name, color, points, category_id, role_id, channel_id, voice_channel_id, owner_id, guild_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", (name, color, 0, category.id, role.id, channel.id, voice_channel.id, ctx.user.id, ctx.guild.id))
-            await cursor.execute("SELECT LAST_INSERT_ROWID()")
-            team_id = await cursor.fetchone()
-            unix_time = int(time.time())
-            print(unix_time)
-            await cursor.execute("UPDATE members SET team_id = ?, team_join_date = ?, rank_id = ? WHERE user_id = ? AND guild_id = ?", (team_id[0], unix_time, OWNER_RANK_ID, ctx.user.id, ctx.guild.id))
-            await bot.db.commit()
-            await check_server_for_data(ctx)
-            await cursor.execute("SELECT team_channel_id FROM serversettings WHERE guild_id = ?", (ctx.guild.id,))
-            team_channel_id = await cursor.fetchone()
-            if team_channel_id[0] == -1:
-                return await ctx.send(f"{role.mention} ({name}) has been created by {ctx.user.mention}.", ephemeral=False)
-            channel = ctx.guild.get_channel(team_channel_id[0])
-            await channel.send(f"{role.mention} ({name}) has been created by {ctx.user.mention}.")
-            return await ctx.send("Team succesfully created!", ephemeral=True)
-    else:
-        await ctx.send("That's not a valid hex code.", ephemeral=True)
+    if not match:
+        return await ctx.send("That's not a valid hex code.", ephemeral=True)
+    async with bot.db.cursor() as cursor:
+        if len(name) > 20:
+            return await ctx.send("This team's name is too long! Keep team names under 15 characters.", ephemeral=True)
+        await cursor.execute("SELECT required_role_id FROM serversettings WHERE guild_id = ?", (ctx.guild.id,))
+        required_role_id = await cursor.fetchone()
+        required_role_id = required_role_id[0]
+        if required_role_id != -1:
+            role = ctx.guild.get_role(required_role_id)
+            if not (role in ctx.user.roles):
+                return await ctx.send(f"You need the [{role.mention}] role to create teams on this server.", ephemeral=True)
+        await cursor.execute("SELECT name FROM teams WHERE guild_id = ?", (ctx.guild.id,))
+        data = await cursor.fetchall()
+        nametuple = (name,)
+        if nametuple in data:
+            return await ctx.send("This team already exists! Try using /team join instead.", ephemeral=True)
+        await cursor.execute("SELECT team_id FROM members WHERE user_id = ? AND guild_id = ?", (ctx.user.id, ctx.guild.id,))
+        team_id = await cursor.fetchone()
+        if team_id[0] != 0:
+            await cursor.execute("SELECT name FROM teams WHERE team_id = ?", (team_id[0],))
+            team = await cursor.fetchone()
+            return await ctx.send(f"You're already in this team: {team[0]}. Try using /team leave first.", ephemeral=True)
+        role = await ctx.guild.create_role(name=name, color=nextcord.Color(int(color.strip("#"), 16)), mentionable=True, hoist=True)
+        await ctx.user.add_roles(role)
+        overwrites = {
+            ctx.guild.default_role: nextcord.PermissionOverwrite(read_messages=False),
+            role: nextcord.PermissionOverwrite(read_messages=True),
+            ctx.guild.get_member(1132561711493288040): nextcord.PermissionOverwrite(read_messages=True)
+        }
+        category = await ctx.guild.create_category(name=name, overwrites=overwrites)
+        channel = await ctx.guild.create_text_channel(name=name + "-chat", overwrites=overwrites, category=category)
+        voice_channel = await ctx.guild.create_voice_channel(name=name + "-chat", overwrites=overwrites, category=category)
+        await cursor.execute("INSERT INTO teams (name, color, points, category_id, role_id, channel_id, voice_channel_id, owner_id, guild_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", (name, color, 0, category.id, role.id, channel.id, voice_channel.id, ctx.user.id, ctx.guild.id))
+        await cursor.execute("SELECT LAST_INSERT_ROWID()")
+        team_id = await cursor.fetchone()
+        team_id = team_id[0]
+        unix_time = int(time.time())
+        print(unix_time)
+        await cursor.execute("UPDATE members SET team_id = ?, team_join_date = ?, rank_id = ? WHERE user_id = ? AND guild_id = ?", (team_id, unix_time, OWNER_RANK_ID, ctx.user.id, ctx.guild.id))
+        if MINECRAFT_MODE:
+            default_prefix = f"[{name}] "
+            print(name)
+            await cursor.execute("INSERT INTO minecraft (team_id, prefix) VALUES (?, ?)", (team_id, default_prefix))
+            mc_command(f'/team add {team_id} {{"text":"{name}","color":"{color}"}}')
+            print(mc_command(f'/team modify {team_id} prefix {{"text":"{default_prefix}","color":"{color}"}}'))
+            mc_command(f'/team join {team_id} {minecraft_username}')
+        await bot.db.commit()
+        await check_server_for_data(ctx)
+        await cursor.execute("SELECT team_channel_id FROM serversettings WHERE guild_id = ?", (ctx.guild.id,))
+        team_channel_id = await cursor.fetchone()
+        if team_channel_id[0] == -1:
+            return await ctx.channel.send(f"{role.mention} ({name}) has been created by {ctx.user.mention}.")
+        channel = ctx.guild.get_channel(team_channel_id[0])
+        await channel.send(f"{role.mention} ({name}) has been created by {ctx.user.mention}.")
+        return await ctx.send("Team succesfully created!", ephemeral=True)
+
+        
 
 
 
 
 @team.subcommand(description="join a team")
 async def join(ctx: nextcord.Interaction, name: str = nextcord.SlashOption(description="Enter the name of the team you want to join:")):
-        
         await check_for_data(ctx=ctx)
+        if MINECRAFT_MODE:
+            minecraft_username = await get_minecraft_username_from_discord_id(ctx.user.id) 
+            if not minecraft_username:
+                channel = ctx.guild.get_channel(int(WHITELIST_CHANNEL_ID))
+                return await ctx.send(f"Register in the Whitelist channel first! ➡ {channel.mention}", ephemeral=True)
         async with bot.db.cursor() as cursor:
             await cursor.execute("SELECT join_toggle FROM serversettings WHERE guild_id = ?", (ctx.guild.id,))
             jointoggle = await cursor.fetchone()
@@ -432,6 +527,8 @@ async def join(ctx: nextcord.Interaction, name: str = nextcord.SlashOption(descr
                 await ctx.user.add_roles(role)
                 unix_time = int(time.time())
                 await cursor.execute("UPDATE members SET team_id = ?, team_join_date = ? WHERE user_id = ? AND guild_id = ?", (team_id[0], unix_time, ctx.user.id, ctx.guild.id,))
+                if MINECRAFT_MODE:
+                    mc_command(f'/team join {team_id[0]} {minecraft_username}')
                 await bot.db.commit()
                 await cursor.execute("SELECT team_channel_id FROM serversettings WHERE guild_id = ?", (ctx.guild.id,))
                 team_channel_id = await cursor.fetchone()
@@ -560,7 +657,9 @@ async def leave(ctx: nextcord.Interaction):
                     return await ctx.send(f"Successfully deleted {team_name[0]}", ephemeral=True)
                 else:
                     return await ctx.send("Deletion request canceled.", ephemeral=True)
-
+        if MINECRAFT_MODE:
+            minecraft_username = await get_minecraft_username_from_discord_id(ctx.user.id) 
+            mc_command(f'/team leave {minecraft_username}')
         await cursor.execute("SELECT role_id FROM teams WHERE team_id = ?", (data[0],))
         role_id = await cursor.fetchone()
         role = ctx.guild.get_role(role_id[0])
@@ -623,7 +722,7 @@ async def members(ctx: nextcord.Interaction, team: Optional[str] = nextcord.Slas
         try:
             team_id = team_id[0]
         except:
-            return await ctx.send("Team not found! ¯\_(ツ)_/¯", ephemeral=True)
+            return await ctx.send(r"Team not found! ¯\_(ツ)_/¯", ephemeral=True)
         if team_id == 0:
             team = "Unaffiliated"
             await cursor.execute("SELECT user_id, rank_id FROM members WHERE team_id = ? AND guild_id = ?", (team_id, ctx.guild.id,))
@@ -638,7 +737,7 @@ async def members(ctx: nextcord.Interaction, team: Optional[str] = nextcord.Slas
                     em.add_field(name=f"{count}. {user.name}",
                         value=f"{rank}", inline=False)
                 return await ctx.send(embed=em)
-            return await ctx.send("no members/all members are in a team ¯\_(ツ)_/¯", ephemeral=True)
+            return await ctx.send(r"no members/all members are in a team ¯\_(ツ)_/¯", ephemeral=True)
         
         await cursor.execute("SELECT color, name FROM teams WHERE team_id = ?", (team_id,))
         teamdata = await cursor.fetchone()
@@ -732,7 +831,12 @@ async def color(ctx: nextcord.Interaction, color: str = nextcord.SlashOption(des
                 role_id = await cursor.fetchone()
                 role = ctx.guild.get_role(role_id[0])
                 await role.edit(color=nextcord.Color(int(color.strip("#"), 16)))
+                if MINECRAFT_MODE:
+                    await cursor.execute("SELECT prefix FROM minecraft WHERE team_id = ?", (team_id,))
+                    prefix = await cursor.fetchone()
+                    print(mc_command(f'/team modify {team_id} prefix {{"text":"{prefix[0]}","color":"{color}"}}'))
                 await ctx.send("Team color updated!")
+                
             else:
                 await ctx.send("That's not a valid hex code.", ephemeral=True)
         else:
@@ -765,6 +869,12 @@ async def rename(ctx: nextcord.Interaction, name: str = nextcord.SlashOption(des
             await category.edit(name=name)
             await cursor.execute("UPDATE teams SET name = ? WHERE team_id = ?", (name, team_id))
             await bot.db.commit()
+            if MINECRAFT_MODE:
+                    new_prefix = f"[{name}] "
+                    await cursor.execute("SELECT color FROM teams WHERE team_id = ?", (team_id,))
+                    color = await cursor.fetchone()
+                    print(mc_command(f'/team modify {team_id} prefix {{"text":"{new_prefix}","color":"{color[0]}"}}'))
+                    await cursor.execute("UPDATE minecraft SET prefix = ? WHERE team_id = ?", (new_prefix, team_id))
             await ctx.send("Team name updated!")
         else:
             return await ctx.send("This command is restricted to team managers.", ephemeral=True)
@@ -796,6 +906,9 @@ async def delteam(ctx: nextcord.Interaction, team: str = nextcord.SlashOption('t
         # Updates teams.db
         await cursor.execute("UPDATE members SET team_id = ?, rank_id = ?, team_join_date = ? WHERE team_id = ? AND guild_id = ?", (0, MEMBER_RANK_ID, None, team_id[0], ctx.guild.id))
         await cursor.execute("DELETE FROM teams WHERE team_id = ?", (team_id[0],))
+        if MINECRAFT_MODE:
+                await cursor.execute("DELETE FROM minecraft WHERE team_id = ?", (team_id[0],))
+                mc_command(f'/team remove {team_id[0]}')
         await bot.db.commit()
         await cursor.execute("SELECT team_channel_id FROM serversettings WHERE guild_id = ?", (ctx.guild.id,))
         team_channel_id = await cursor.fetchone()
@@ -870,5 +983,13 @@ async def maxmembers(ctx: nextcord.Interaction, max: int = nextcord.SlashOption(
         await cursor.execute("UPDATE serversettings SET max_members =? WHERE guild_id = ?", (max, ctx.guild.id,))      
         await bot.db.commit()
         return await ctx.send(f"Maximum members set to {max}.", ephemeral=True) 
+
+@bot.slash_command(description="[ADMIN] Set a required role to create teams and add people to them (set to @everyone to disable) ", default_member_permissions = 8)
+async def required_role(ctx: nextcord.Interaction, role: nextcord.Role = nextcord.SlashOption(description="Required role for creating a team (-1 to disable maximum): ")):
+    async with bot.db.cursor() as cursor:
+        await check_server_for_data(ctx)
+        await cursor.execute("UPDATE serversettings SET required_role_id =? WHERE guild_id = ?", (role.id, ctx.guild.id,))      
+        await bot.db.commit()
+        return await ctx.send(f"Required role set to {role.mention}.", ephemeral=True) 
 
 bot.run(TOKEN)
