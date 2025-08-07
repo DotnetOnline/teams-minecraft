@@ -589,6 +589,9 @@ async def add(ctx: nextcord.Interaction, member: nextcord.Member):
             team_channel_id = await cursor.fetchone()
             await cursor.execute("SELECT name FROM teams WHERE team_id = ?", (data[0],))
             team_name = await cursor.fetchone()
+            if MINECRAFT_MODE:
+                    minecraft_username = await get_minecraft_username_from_discord_id(member.id)
+                    mc_command(f'/team join {data[0]} {minecraft_username}')
             if team_channel_id[0] == -1:
                 return await ctx.send(f"{member.mention} has been added to {role.mention} ({team_name[0]}).", ephemeral=False)
             channel = ctx.guild.get_channel(team_channel_id[0])
@@ -699,6 +702,9 @@ async def remove(ctx: nextcord.Interaction, member:nextcord.Member):
         await member.remove_roles(role)
         await cursor.execute("UPDATE members SET team_id = ?, rank_id = ?, team_join_date = ? WHERE user_id = ? AND guild_id = ?", (0, MEMBER_RANK_ID, None, member.id, ctx.guild.id,))
         await bot.db.commit()
+        if MINECRAFT_MODE:
+            minecraft_username = await get_minecraft_username_from_discord_id(member.id) 
+            mc_command(f'/team leave {minecraft_username}')
         await cursor.execute("SELECT team_channel_id FROM serversettings WHERE guild_id = ?", (ctx.guild.id,))
         team_channel_id = await cursor.fetchone()
         await cursor.execute("SELECT name FROM teams WHERE team_id = ?", (data[0],))
